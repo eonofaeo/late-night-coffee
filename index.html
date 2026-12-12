@@ -3,12 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-<title>Late Night Café — 2D Low Poly</title>
+<title>Late Night Café — 2D Low Poly Action</title>
 <style>
   html, body { margin: 0; padding: 0; height: 100%; background: #0b0e1a; overflow: hidden;
     font-family: "Trebuchet MS", "Segoe UI", sans-serif; touch-action: none; }
   #wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
-  canvas { image-rendering: pixelated; display: block; }
+  canvas { display: block; }
 </style>
 </head>
 <body>
@@ -59,25 +59,52 @@ const keys = {};
 window.addEventListener("keydown", e => {
   keys[e.code] = true;
   if (["Space", "Enter", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.code)) e.preventDefault();
-  if ((e.code === "Space" || e.code === "Enter") && state !== "play") start();
+  if ((e.code === "Space" || e.code === "Enter")) {
+    if (state === "select") start();
+    else if (state === "over") { state = "select"; }
+  }
+  if ((e.code === "ShiftLeft" || e.code === "ShiftRight" || e.code === "KeyX") && state === "play") tryDash();
+  if (state === "select") {
+    if (e.code === "ArrowLeft") sel = 0;
+    if (e.code === "ArrowRight") sel = 1;
+  }
 });
 window.addEventListener("keyup", e => keys[e.code] = false);
 let pointerX = null;
 function ppos(e) {
   const r = cvs.getBoundingClientRect();
-  const cx = (e.touches ? e.touches[0].clientX : e.clientX) - r.left;
-  return cx / r.width * W;
+  return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H };
 }
-cvs.addEventListener("pointerdown", e => { pointerX = ppos(e); if (state !== "play") start(); });
-cvs.addEventListener("pointermove", e => { if (pointerX !== null) pointerX = ppos(e); });
+cvs.addEventListener("pointerdown", e => {
+  const p = ppos(e);
+  if (state === "select") {
+    if (p.x < W / 2) sel = 0; else sel = 1;
+    start();
+    return;
+  }
+  if (state === "over") { state = "select"; return; }
+  if (state === "play" && p.x > W - 110 && p.y > H - 110) { tryDash(); return; }
+  pointerX = p.x;
+});
+cvs.addEventListener("pointermove", e => { if (pointerX !== null) pointerX = ppos(e).x; });
 window.addEventListener("pointerup", () => pointerX = null);
 
 // ---------- game state ----------
-let state = "menu"; // menu | play | over
+let state = "select"; // select | play | over
+let sel = 0;          // 0 = male, 1 = female
 let score = 0, best = 0, lives = 3, combo = 0, comboTimer = 0;
-let caffeine = 100, spawnT = 0, elapsed = 0, shake = 0;
+let caffeine = 100, spawnT = 0.4, droneT = 12, elapsed = 0, shake = 0;
+let frenzyT = 0;
+let dashT = 0, dashCD = 0, invulnT = 0;
 let items = [], parts = [], floaters = [];
-const player = { x: W / 2, y: 470, w: 90, speed: 520, bob: 0, face: 1, tail: 0 };
+const player = { x: W / 2, y: 470, speed: 520, bob: 0, face: 1 };
+
+const CHARS = [
+  { name: "MAX",  desc: "SPEED RUNNER", skin: "#e8b48a", hair: "#2c2438", shirt: "#3d5a80", apron: "#c96f3b",
+    speed: 600, tray: 52, dashMul: 3.4 },
+  { name: "MAYA", desc: "TRAY MASTER",  skin: "#f0c8a0", hair: "#4a2c1a", shirt: "#7a4a6e", apron: "#d98a4a",
+    speed: 520, tray: 64, dashMul: 3.0 }
+];
 
 const KINDS = {
   coffee:   { pts: 10, caf: 22, bad: false },
@@ -86,33 +113,49 @@ const KINDS = {
   donut:    { pts: 8,  caf: 6,  bad: false },
   cookie:   { pts: 6,  caf: 5,  bad: false },
   cake:     { pts: 12, caf: 8,  bad: false },
+  golden:   { pts: 25, caf: 30, bad: false },
   decaf:    { pts: 0,  caf: 0,  bad: true },
-  splash:   { pts: 0,  caf: 0,  bad: true }
+  splash:   { pts: 0,  caf: 0,  bad: true },
+  drone:    { pts: 0,  caf: 0,  bad: true }
 };
 
 function pickKind() {
   const r = Math.random();
   const diff = Math.min(1, elapsed / 75);
-  if (r < 0.22 + diff * 0.10) return "decaf";
-  if (r < 0.30 + diff * 0.16) return "splash";
-  if (r < 0.44) return "coffee";
-  if (r < 0.55) return "espresso";
-  if (r < 0.68) return "croissant";
-  if (r < 0.80) return "donut";
-  if (r < 0.90) return "cookie";
-  return "cake";
+  if (r < 0.20 + diff * 0.10) return "decaf";
+  if (r < 0.28 + diff * 0.16) return "splash";
+  if (r < 0.42) return "coffee";
+  if (r < 0.53) return "espresso";
+  if (r < 0.65) return "croissant";
+  if (r < 0.77) return "donut";
+  if (r < 0.87) return "cookie";
+  if (r < 0.955) return "cake";
+  return "golden";
 }
 
 function start() {
   state = "play";
+  const c = CHARS[sel];
   score = 0; lives = 3; combo = 0; comboTimer = 0;
-  caffeine = 100; elapsed = 0; spawnT = 0.4; shake = 0;
+  caffeine = 100; elapsed = 0; spawnT = 0.4; droneT = 12; shake = 0;
+  frenzyT = 0; dashT = 0; dashCD = 0; invulnT = 0;
   items = []; parts = []; floaters = [];
-  player.x = W / 2;
+  player.x = W / 2; player.speed = c.speed;
   beep(440, 0.08); beep(660, 0.12);
 }
 
-// ---------- spawning ----------
+function tryDash() {
+  if (dashCD > 0 || dashT > 0) return;
+  dashT = 0.28;
+  dashCD = 2.5;
+  invulnT = 0.5;
+  beep(880, 0.1, "sawtooth", 0.06);
+  const c = CHARS[sel];
+  for (let i = 0; i < 8; i++)
+    parts.push({ x: player.x - player.face * 30, y: player.y - 40 - i * 10, vx: -player.face * (120 + Math.random() * 120),
+      vy: (Math.random() - 0.5) * 60, g: 0, life: 0.3, t: 0, s: 5, c: "#f7c96b" });
+}
+
 function spawnItem() {
   const kind = pickKind();
   items.push({
@@ -123,6 +166,18 @@ function spawnItem() {
     vx: (Math.random() - 0.5) * 50,
     rot: 0, vr: (Math.random() - 0.5) * 2.5,
     sway: Math.random() * Math.PI * 2
+  });
+}
+function spawnDrone() {
+  const dir = Math.random() < 0.5 ? 1 : -1;
+  items.push({
+    kind: "drone",
+    x: dir > 0 ? -50 : W + 50,
+    y: 330 + Math.random() * 100,
+    vx: dir * (150 + elapsed * 2),
+    vy: 0, rot: 0, vr: 0,
+    sway: Math.random() * Math.PI * 2,
+    life: 14
   });
 }
 
@@ -138,106 +193,106 @@ function burst(x, y, colors, n, up) {
     });
   }
 }
-
 function floater(x, y, text, color) { floaters.push({ x, y, text, color, t: 0 }); }
 
 // ---------- drawing: scene ----------
 function drawBackground(t) {
-  // night sky
   poly([[0, 0], [W, 0], [W, H], [0, H]], "#0b0e1a");
-  tri([0, 0][0], 0, W, 0, W, 260, "#101528");
   poly([[0, 0], [W, 0], [W, 200], [W/2, 260], [0, 200]], "#101528");
-  // stars (fixed, twinkle)
   const stars = [[80,60],[180,120],[300,50],[420,100],[560,40],[640,130],[760,70],[880,110],[240,180],[520,170],[820,190],[120,150],[700,40],[930,60],[360,150]];
   stars.forEach(([sx, sy], i) => {
     const tw = 0.5 + 0.5 * Math.sin(t * 2 + i * 1.7);
     star(sx, sy, 3 + (i % 3), i % 2 ? `rgba(230,235,255,${0.25 + tw * 0.6})` : `rgba(180,200,255,${0.2 + tw * 0.5})`);
   });
-  // low-poly moon
   poly([[820, 90], [860, 70], [890, 100], [885, 140], [845, 155], [815, 130]], "#f4f1de");
   poly([[838, 95], [858, 88], [866, 110], [848, 122], [832, 110]], "#e8e2c8");
-  // skyline
   const bl = [[0,300],[70,300],[70,240],[110,240],[110,300],[190,300],[190,220],[230,260],[270,220],[270,300],[340,300],[340,260],[380,300],[440,300],[440,230],[480,280],[520,240],[560,300],[640,300],[640,250],[690,250],[690,300],[760,300],[760,210],[810,260],[860,300],[960,300],[960,340],[0,340]];
   poly(bl, "#141a30");
-  // lit windows
   for (let i = 0; i < 26; i++) {
     const wx = 20 + ((i * 71) % 900), wy = 250 + ((i * 37) % 60);
     if ((i * 13) % 3 !== 0) poly([[wx, wy], [wx + 9, wy], [wx + 9, wy + 12], [wx, wy + 12]], `rgba(255,214,120,${0.35 + 0.3 * Math.sin(t + i)})`);
   }
-  // café back wall
   poly([[0, 330], [W, 330], [W, H], [0, H]], "#2b2033");
   poly([[0, 330], [W, 330], [W, 352], [0, 352]], "#3a2b44");
-  // hanging lamps
   [240, 480, 720].forEach((lx, i) => {
     ctx.strokeStyle = "#171320"; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.moveTo(lx, 352); ctx.lineTo(lx, 415); ctx.stroke();
     tri(lx - 34, 415, lx + 34, 415, lx, 452, i % 2 ? "#c96f3b" : "#d98a4a");
     poly([[lx - 30, 448], [lx + 30, 448], [lx + 24, 462], [lx - 24, 462]], "#f7c96b");
-    const glow = 0.10 + 0.03 * Math.sin(t * 1.5 + i);
-    ctx.fillStyle = `rgba(247,201,107,${glow})`;
+    ctx.fillStyle = `rgba(247,201,107,${0.10 + 0.03 * Math.sin(t * 1.5 + i)})`;
     ctx.beginPath(); ctx.arc(lx, 470, 70, 0, Math.PI * 2); ctx.fill();
   });
-  // menu / shelf props
   poly([[60, 560], [200, 560], [200, 548], [60, 548]], "#4a3752");
   poly([[760, 560], [900, 560], [900, 548], [760, 548]], "#4a3752");
-  tri(90, 548, 120, 548, 105, 528, "#8a5a3b");       // jar
-  poly([[820, 548], [850, 548], [845, 528], [825, 528]], "#6b4a6e"); // bag
+  tri(90, 548, 120, 548, 105, 528, "#8a5a3b");
+  poly([[820, 548], [850, 548], [845, 528], [825, 528]], "#6b4a6e");
 }
 
-function drawCat(t) {
-  const px = player.x, py = player.y + Math.sin(t * 5) * 2;
-  const f = player.face;
+// ---------- drawing: human characters ----------
+function drawHuman(px, py, ci, t, opts) {
+  const c = CHARS[ci];
+  const f = opts.face;
+  const female = ci === 1;
+  const hy = 372;
+  ctx.save();
+  if (opts.ghost) ctx.globalAlpha = 0.35;
   // shadow
   ctx.fillStyle = "rgba(0,0,0,0.35)";
-  ctx.beginPath(); ctx.ellipse(px, 528, 60, 12, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(px, 528, 55, 12, 0, 0, Math.PI * 2); ctx.fill();
   // legs
-  poly([[px - 34, 470], [px - 16, 470], [px - 16, 522], [px - 34, 522]], "#2c2836");
-  poly([[px + 16, 470], [px + 34, 470], [px + 34, 522], [px + 16, 522]], "#242130");
-  // body (apron)
-  poly([[px - 40, 400], [px + 40, 400], [px + 34, 480], [px - 34, 480]], "#3d3650");
-  poly([[px - 26, 412], [px + 26, 412], [px + 20, 470], [px - 20, 470]], "#c96f3b");
-  poly([[px - 26, 412], [px + 26, 412], [px + 22, 428], [px - 22, 428]], "#b05f2f");
-  // arms holding tray
-  poly([[px - 46, 415], [px - 30, 408], [px - 40, 438]], "#3d3650");
-  poly([[px + 46, 415], [px + 30, 408], [px + 40, 438]], "#3d3650");
+  if (female) {
+    poly([[px - 32, 440], [px + 32, 440], [px + 40, 480], [px - 40, 480]], c.shirt);
+    poly([[px - 22, 480], [px - 8, 480], [px - 10, 522], [px - 22, 522]], c.skin);
+    poly([[px + 8, 480], [px + 22, 480], [px + 22, 522], [px + 10, 522]], c.skin);
+  } else {
+    poly([[px - 34, 440], [px - 8, 440], [px - 10, 522], [px - 32, 522]], "#3a3a4a");
+    poly([[px + 8, 440], [px + 34, 440], [px + 32, 522], [px + 10, 522]], "#32323f");
+  }
+  // shoes
+  poly([[px - 34, 510], [px - 8, 510], [px - 8, 522], [px - 38, 522]], "#1a1622");
+  poly([[px + 8, 510], [px + 34, 510], [px + 38, 522], [px + 8, 522]], "#1a1622");
+  // torso
+  poly([[px - 36, 400], [px + 36, 400], [px + 32, 452], [px - 32, 452]], c.shirt);
+  // apron
+  poly([[px - 24, 410], [px + 24, 410], [px + 20, 474], [px - 20, 474]], c.apron);
+  poly([[px - 24, 410], [px + 24, 410], [px + 21, 424], [px - 21, 424]], "#00000033");
+  // arms toward tray
+  poly([[px - 44, 414], [px - 28, 406], [px - 36, 436]], c.shirt);
+  poly([[px + 44, 414], [px + 28, 406], [px + 36, 436]], c.shirt);
+  poly([[px - 44, 414], [px - 36, 436], [px - 50, 420]], c.skin);
+  poly([[px + 44, 414], [px + 36, 436], [px + 50, 420]], c.skin);
   // tray
-  poly([[px - 58, 412], [px + 58, 412], [px + 52, 420], [px - 52, 420]], "#8a5a3b");
-  poly([[px - 58, 412], [px - 50, 412], [px - 52, 420], [px - 58, 418]], "#6e4429");
+  poly([[px - 56, 412], [px + 56, 412], [px + 50, 420], [px - 50, 420]], "#8a5a3b");
+  poly([[px - 56, 412], [px - 48, 412], [px - 50, 420], [px - 56, 418]], "#6e4429");
   // head
-  const hy = 372;
-  poly([[px - 36, hy], [px + 36, hy], [px + 30, hy - 46], [px - 30, hy - 46]], "#4b4360");
-  // ears
-  tri(px - 34, hy - 40, px - 12, hy - 44, px - 30, hy - 68, "#4b4360");
-  tri(px - 27, hy - 46, px - 16, hy - 47, px - 26, hy - 60, "#d98a8a");
-  tri(px + 34, hy - 40, px + 12, hy - 44, px + 30, hy - 68, "#4b4360");
-  tri(px + 27, hy - 46, px + 16, hy - 47, px + 26, hy - 60, "#d98a8a");
-  // muzzle
-  poly([[px - 14, hy - 20], [px + 14, hy - 20], [px + 10, hy - 2], [px - 10, hy - 2]], "#e8e0d0");
-  // eyes (blink)
+  poly([[px - 30, hy], [px + 30, hy], [px + 26, hy - 44], [px - 26, hy - 44]], c.skin);
+  // neck
+  poly([[px - 8, hy], [px + 8, hy], [px + 8, hy + 8], [px - 8, hy + 8]], c.skin);
+  // hair
+  if (female) {
+    poly([[px - 30, hy - 20], [px + 30, hy - 20], [px + 27, hy - 50], [px - 27, hy - 50]], c.hair);
+    poly([[px - 30, hy - 44], [px + 30, hy - 44], [px + 26, hy - 30], [px - 26, hy - 30]], c.hair);
+    const sw = Math.sin(t * 4) * 6;
+    poly([[px - f * 26, hy - 44], [px - f * 26, hy - 6], [px - f * 44 + sw, hy + 4], [px - f * 36, hy - 40]], c.hair);
+    tri(px - f * 24, hy - 48, px - f * 10, hy - 50, px - f * 30, hy - 60, "#d9556e");
+  } else {
+    poly([[px - 28, hy - 26], [px + 28, hy - 26], [px + 25, hy - 50], [px - 25, hy - 50]], c.hair);
+    poly([[px - 28, hy - 26], [px - 18, hy - 30], [px - 24, hy - 18]], c.hair);
+    poly([[px + 28, hy - 26], [px + 18, hy - 30], [px + 24, hy - 18]], c.hair);
+  }
+  // eyes
   const blink = (Math.sin(t * 0.9) > 0.97) ? 2 : 8;
-  poly([[px - 22, hy - 32], [px - 6, hy - 32], [px - 6, hy - 32 + blink], [px - 22, hy - 32 + blink]], "#1a1622");
-  poly([[px + 6, hy - 32], [px + 22, hy - 32], [px + 22, hy - 32 + blink], [px + 6, hy - 32 + blink]], "#1a1622");
-  poly([[px - 18 + f * 2, hy - 30], [px - 12 + f * 2, hy - 30], [px - 12 + f * 2, hy - 26], [px - 18 + f * 2, hy - 26]], "#fff");
-  poly([[px + 10 + f * 2, hy - 30], [px + 16 + f * 2, hy - 30], [px + 16 + f * 2, hy - 26], [px + 10 + f * 2, hy - 26]], "#fff");
-  // nose + whiskers
-  tri(px - 5, hy - 16, px + 5, hy - 16, px, hy - 10, "#d98a8a");
-  ctx.strokeStyle = "rgba(255,255,255,0.55)"; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.moveTo(px - 14, hy - 14); ctx.lineTo(px - 34, hy - 18); ctx.moveTo(px - 14, hy - 11); ctx.lineTo(px - 34, hy - 8);
-  ctx.moveTo(px + 14, hy - 14); ctx.lineTo(px + 34, hy - 18); ctx.moveTo(px + 14, hy - 11); ctx.lineTo(px + 34, hy - 8); ctx.stroke();
-  // tail
-  const tw = Math.sin(t * 3) * 10;
-  ctx.strokeStyle = "#4b4360"; ctx.lineWidth = 9; ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(px - f * 36, 470);
-  ctx.quadraticCurveTo(px - f * 74, 460 + tw, px - f * 66, 418 + tw);
-  ctx.stroke();
-  // tiredness when caffeine low
-  if (caffeine < 35 && state === "play") {
-    ctx.fillStyle = `rgba(30,20,50,${(35 - caffeine) / 35 * 0.25})`;
-    ctx.fillRect(0, 0, W, H);
-    ctx.font = "16px 'Trebuchet MS'"; ctx.fillStyle = "rgba(255,220,180,0.7)";
-    ctx.textAlign = "center";
-    ctx.fillText("z z z", px + 46 + Math.sin(t) * 4, hy - 70 - (t * 12 % 20));
+  poly([[px - 18, hy - 30], [px - 4, hy - 30], [px - 4, hy - 30 + blink], [px - 18, hy - 30 + blink]], "#1a1622");
+  poly([[px + 4, hy - 30], [px + 18, hy - 30], [px + 18, hy - 30 + blink], [px + 4, hy - 30 + blink]], "#1a1622");
+  poly([[px - 14 + f * 2, hy - 28], [px - 8 + f * 2, hy - 28], [px - 8 + f * 2, hy - 24], [px - 14 + f * 2, hy - 24]], "#fff");
+  poly([[px + 8 + f * 2, hy - 28], [px + 14 + f * 2, hy - 28], [px + 14 + f * 2, hy - 24], [px + 8 + f * 2, hy - 24]], "#fff");
+  // mouth
+  poly([[px - 8, hy - 12], [px + 8, hy - 12], [px, hy - 6]], female ? "#d9556e" : "#b06a4a");
+  ctx.restore();
+  if (opts.glow) {
+    ctx.strokeStyle = `rgba(247,201,107,${0.5 + 0.4 * Math.sin(t * 10)})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(px, 440, 70, 0, Math.PI * 2); ctx.stroke();
   }
 }
 
@@ -252,14 +307,12 @@ function drawItem(it, t) {
       poly([[-16, -14], [16, -14], [14, -8], [-14, -8]], "#c96f3b");
       poly([[16, -10], [28, -6], [26, 2], [14, 4]], "#e8e0d0");
       poly([[-10, 0], [10, 0], [8, 12], [-8, 12]], "#4a2c1a");
-      poly([[-4, -20], [2, -28], [4, -20]], "rgba(255,255,255,0.5)");
       break;
     }
     case "espresso": {
       poly([[-14, -10], [14, -10], [10, 14], [-10, 14]], "#e8e0d0");
       poly([[-11, -8], [11, -8], [9, 0], [-9, 0]], "#2a1a12");
       tri(-14, -10, -26, -2, -13, -4, "#e8e0d0");
-      poly([[-3, -16], [3, -24], [5, -16]], "rgba(255,255,255,0.6)");
       break;
     }
     case "croissant": {
@@ -273,8 +326,6 @@ function drawItem(it, t) {
       ctx.fillStyle = "#b8662f"; ctx.beginPath(); ctx.arc(0, 0, 16, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = "#e88ab0"; ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = "#2b2033"; ctx.beginPath(); ctx.arc(0, 0, 5, 0, Math.PI * 2); ctx.fill();
-      poly([[6, -9], [9, -5], [12, -8]], "#fff");
-      poly([[-8, 6], [-5, 9], [-2, 5]], "#fff");
       break;
     }
     case "cookie": {
@@ -290,19 +341,23 @@ function drawItem(it, t) {
       tri(-4, -14, 4, -14, 0, -22, "#d93a4a");
       break;
     }
+    case "golden": {
+      poly([[-16, -14], [16, -14], [12, 18], [-12, 18]], "#f7c96b");
+      poly([[-16, -14], [16, -14], [14, -8], [-14, -8]], "#ffe9a8");
+      poly([[-10, 0], [10, 0], [8, 12], [-8, 12]], "#c96f3b");
+      star(0, -26, 7, `rgba(255,230,150,${0.7 + 0.3 * Math.sin(t * 8)})`);
+      break;
+    }
     case "decaf": {
       poly([[-15, -12], [15, -12], [11, 16], [-11, 16]], "#b8c4cc");
       poly([[-15, -12], [15, -12], [13, -6], [-13, -6]], "#7a8a94");
       poly([[-9, -1], [9, -1], [7, 10], [-7, 10]], "#8ea8b8");
       poly([[15, -8], [27, -4], [25, 4], [13, 6]], "#b8c4cc");
-      // cross mark
       ctx.strokeStyle = "#d93a4a"; ctx.lineWidth = 3;
       ctx.beginPath(); ctx.moveTo(-10, -18); ctx.lineTo(10, -30); ctx.moveTo(10, -18); ctx.lineTo(-10, -30); ctx.stroke();
       break;
     }
     case "splash": {
-      ctx.fillStyle = "rgba(255,255,255,0.12)";
-      ctx.beginPath(); ctx.arc(0, 0, 30, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = "#8a5a3b";
       ctx.beginPath();
       for (let i = 0; i < 7; i++) {
@@ -313,20 +368,33 @@ function drawItem(it, t) {
       poly([[-6, -26], [6, -26], [2, -18], [-2, -18]], "#8a5a3b");
       break;
     }
+    case "drone": {
+      const prop = Math.sin(t * 30) * 14;
+      poly([[-14, -10], [14, -10], [10, 14], [-10, 14]], "#b8c4cc");
+      poly([[-11, -8], [11, -8], [9, 0], [-9, 0]], "#7a8a94");
+      tri(-14, -6, -30, -6, -22, -12, "#5a6a74");
+      tri(14, -6, 30, -6, 22, -12, "#5a6a74");
+      poly([[-30 + prop, -14], [-14, -10], [-30, -6]], "#8ea8b8");
+      poly([[30 - prop, -14], [14, -10], [30, -6]], "#8ea8b8");
+      poly([[-7, -2], [-2, -2], [-2, 3], [-7, 3]], "#d93a4a");
+      poly([[2, -2], [7, -2], [7, 3], [2, 3]], "#d93a4a");
+      poly([[15, -8], [27, -4], [25, 4], [13, 6]], "#b8c4cc");
+      break;
+    }
   }
   ctx.restore();
 }
 
 // ---------- HUD ----------
-function drawHUD() {
+function drawHUD(t) {
+  const c = CHARS[sel];
   ctx.textAlign = "left";
   ctx.font = "bold 26px 'Trebuchet MS'";
   ctx.fillStyle = "#f4f1de";
   ctx.fillText("SCORE " + score, 24, 44);
   ctx.font = "bold 18px 'Trebuchet MS'";
   ctx.fillStyle = "#c9b8a0";
-  ctx.fillText("BEST " + best, 24, 68);
-  // lives as coffee beans
+  ctx.fillText("BEST " + best + "  ·  " + c.name, 24, 68);
   for (let i = 0; i < 3; i++) {
     ctx.save(); ctx.translate(W - 40 - i * 34, 36);
     ctx.fillStyle = i < lives ? "#6e4429" : "#2c2438";
@@ -337,14 +405,18 @@ function drawHUD() {
     }
     ctx.restore();
   }
-  // combo
   if (combo > 1) {
     ctx.textAlign = "center";
     ctx.font = "bold 22px 'Trebuchet MS'";
     ctx.fillStyle = `rgba(247,201,107,${0.5 + 0.5 * Math.min(1, comboTimer / 1.2)})`;
     ctx.fillText("COMBO x" + combo, W / 2, 44);
   }
-  // caffeine meter
+  if (frenzyT > 0) {
+    ctx.textAlign = "center";
+    ctx.font = "bold 22px 'Trebuchet MS'";
+    ctx.fillStyle = `rgba(255,230,150,${0.6 + 0.4 * Math.sin(t * 12)})`;
+    ctx.fillText("FRENZY! 2x POINTS " + Math.ceil(frenzyT) + "s", W / 2, 74);
+  }
   const mw = 300, mx = W / 2 - mw / 2, my = H - 42;
   poly([[mx - 4, my - 4], [mx + mw + 4, my - 4], [mx + mw + 4, my + 22], [mx - 4, my + 22]], "rgba(0,0,0,0.4)");
   const cw = mw * Math.max(0, caffeine) / 100;
@@ -354,30 +426,58 @@ function drawHUD() {
   ctx.textAlign = "center"; ctx.font = "bold 13px 'Trebuchet MS'";
   ctx.fillStyle = "#f4f1de";
   ctx.fillText("CAFFEINE", mx + mw / 2, my + 14);
+  // dash meter
+  const dw = 120, dx = W - dw - 30, dy = H - 34;
+  poly([[dx - 3, dy - 3], [dx + dw + 3, dy - 3], [dx + dw + 3, dy + 15], [dx - 3, dy + 15]], "rgba(0,0,0,0.4)");
+  const dwid = dw * (1 - Math.max(0, dashCD) / 2.5);
+  poly([[dx, dy], [dx + dwid, dy], [dx + dwid, dy + 12], [dx, dy + 12]], dashCD > 0 ? "#5a6a74" : "#f7c96b");
+  ctx.font = "bold 11px 'Trebuchet MS'"; ctx.fillStyle = "#0b0e1a";
+  ctx.fillText("DASH", dx + dw / 2, dy + 10);
+  // touch dash button
+  ctx.globalAlpha = 0.5;
+  ctx.fillStyle = dashCD > 0 ? "#3a3a4a" : "#f7c96b";
+  ctx.beginPath(); ctx.arc(W - 70, H - 70, 34, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.font = "bold 16px 'Trebuchet MS'"; ctx.fillStyle = "#0b0e1a"; ctx.textAlign = "center";
+  ctx.fillText("DASH", W - 70, H - 64);
 }
 
-function drawMenu(t) {
+// ---------- select screen ----------
+function drawSelect(t) {
   drawBackground(t);
-  drawCat(t);
   ctx.textAlign = "center";
-  ctx.font = "bold 64px 'Trebuchet MS'";
+  ctx.font = "bold 56px 'Trebuchet MS'";
   ctx.fillStyle = "#f7c96b";
-  ctx.fillText("LATE NIGHT CAFÉ", W / 2, 170);
-  ctx.font = "bold 20px 'Trebuchet MS'";
+  ctx.fillText("LATE NIGHT CAFÉ", W / 2, 130);
+  ctx.font = "bold 18px 'Trebuchet MS'";
   ctx.fillStyle = "#c9b8a0";
-  ctx.fillText("2D LOW POLY SNACK CATCHER", W / 2, 205);
-  // floating demo items
-  drawItem({ kind: "coffee", x: W / 2 - 180, y: 260, sway: 0, rot: t * 0.4 }, t);
-  drawItem({ kind: "croissant", x: W / 2 + 150, y: 265, sway: 2, rot: -t * 0.4 }, t);
-  ctx.font = "18px 'Trebuchet MS'";
-  ctx.fillStyle = "#e8e0d0";
-  ctx.fillText("Catch coffee & treats with your tray — avoid decaf and spills!", W / 2, 300);
-  ctx.fillText("← →  /  A D  /  drag to move", W / 2, 328);
+  ctx.fillText("2D LOW POLY ACTION — PICK YOUR BARISTA", W / 2, 160);
+  [0, 1].forEach(i => {
+    const cx = i === 0 ? W / 4 : W * 3 / 4;
+    const chosen = sel === i;
+    if (chosen) {
+      poly([[cx - 130, 190], [cx + 130, 190], [cx + 130, 440], [cx - 130, 440]], "rgba(247,201,107,0.12)");
+      ctx.strokeStyle = `rgba(247,201,107,${0.6 + 0.3 * Math.sin(t * 5)})`;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(cx - 130, 190, 260, 250);
+    } else {
+      ctx.strokeStyle = "#3a2b44"; ctx.lineWidth = 2;
+      ctx.strokeRect(cx - 130, 190, 260, 250);
+    }
+    drawHuman(cx, 470 + (chosen ? -4 : 0), i, t + i * 3, { face: 1, ghost: !chosen });
+    ctx.font = "bold 26px 'Trebuchet MS'";
+    ctx.fillStyle = chosen ? "#f7c96b" : "#8a7a90";
+    ctx.fillText(CHARS[i].name, cx, 220);
+    ctx.font = "14px 'Trebuchet MS'";
+    ctx.fillStyle = chosen ? "#e8e0d0" : "#6a5a70";
+    ctx.fillText(CHARS[i].desc, cx, 460);
+    ctx.fillText(i === 0 ? "Move speed +  Dash x3.4" : "Wider tray  ·  Dash x3.0", cx, 482);
+  });
   const pulse = 0.6 + 0.4 * Math.sin(t * 4);
-  ctx.font = "bold 28px 'Trebuchet MS'";
+  ctx.font = "bold 24px 'Trebuchet MS'";
   ctx.fillStyle = `rgba(247,201,107,${pulse})`;
-  ctx.fillText("CLICK or SPACE to start the night shift", W / 2, 400);
-  if (best > 0) { ctx.font = "16px 'Trebuchet MS'"; ctx.fillStyle = "#c9b8a0"; ctx.fillText("Best: " + best, W / 2, 440); }
+  ctx.fillText("← → to choose  ·  CLICK / SPACE to start", W / 2, 540);
+  if (best > 0) { ctx.font = "16px 'Trebuchet MS'"; ctx.fillStyle = "#c9b8a0"; ctx.fillText("Best: " + best, W / 2, 570); }
 }
 
 function drawOver(t) {
@@ -388,64 +488,96 @@ function drawOver(t) {
   ctx.fillText("CLOSING TIME", W / 2, 230);
   ctx.font = "bold 26px 'Trebuchet MS'";
   ctx.fillStyle = "#f4f1de";
-  ctx.fillText("Score: " + score, W / 2, 290);
+  ctx.fillText(CHARS[sel].name + " — Score: " + score, W / 2, 290);
   ctx.fillText("Best: " + best, W / 2, 324);
   ctx.font = "18px 'Trebuchet MS'";
   ctx.fillStyle = "#c9b8a0";
-  ctx.fillText("Click or press SPACE for another night shift", W / 2, 380);
+  ctx.fillText("Click or press SPACE to pick again", W / 2, 380);
+  ctx.fillStyle = "rgba(255,180,120,0.9)";
+  ctx.font = "20px 'Trebuchet MS'";
+  ctx.fillText(endReason, W / 2, 420);
 }
+let endReason = "";
 
 // ---------- update ----------
 function update(dt, t) {
-  if (state !== "play") { player.bob += dt; return; }
+  if (state !== "play") return;
   elapsed += dt;
-  // caffeine drain
+  const c = CHARS[sel];
   caffeine -= dt * (2.2 + elapsed * 0.02);
-  if (caffeine <= 0) { caffeine = 0; endGame("you fell asleep!"); }
+  if (caffeine <= 0) { caffeine = 0; endGame("you fell asleep!"); return; }
+  if (frenzyT > 0) frenzyT -= dt;
+  if (dashT > 0) dashT -= dt;
+  if (dashCD > 0) dashCD -= dt;
+  if (invulnT > 0) invulnT -= dt;
+
   // movement
   let dir = 0;
   if (keys.ArrowLeft || keys.KeyA) dir -= 1;
   if (keys.ArrowRight || keys.KeyD) dir += 1;
   if (dir !== 0) { player.face = dir; pointerX = null; }
+  let spd = player.speed * (dashT > 0 ? c.dashMul : 1) * (frenzyT > 0 ? 1.25 : 1);
   if (pointerX !== null) {
     const d = pointerX - player.x;
     if (Math.abs(d) > 6) player.face = Math.sign(d);
-    player.x += Math.max(-player.speed * dt, Math.min(player.speed * dt, d * 10 * dt + d * 0.35));
+    player.x += Math.max(-spd * dt, Math.min(spd * dt, d * 10 * dt + d * 0.35));
   } else {
-    player.x += dir * player.speed * dt;
+    player.x += dir * spd * dt;
   }
   player.x = Math.max(70, Math.min(W - 70, player.x));
-  // spawn
+
+  // spawning
   spawnT -= dt;
   if (spawnT <= 0) {
     spawnItem();
     spawnT = Math.max(0.35, 1.0 - elapsed * 0.008) * (0.7 + Math.random() * 0.6);
   }
-  // items
-  const trayY = player.y - 58, trayHalf = 58;
+  droneT -= dt;
+  if (droneT <= 0) {
+    spawnDrone();
+    droneT = Math.max(2.5, 6 - elapsed * 0.05);
+  }
+
+  const trayY = player.y - 58;
+  const trayHalf = c.tray + (frenzyT > 0 ? 16 : 0);
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
+    if (it.kind === "drone") {
+      it.x += it.vx * dt;
+      it.y += Math.sin(t * 3 + it.sway) * 20 * dt;
+      it.life -= dt;
+      const hitX = Math.abs(it.x - player.x) < 34, hitY = it.y > 372 && it.y < 500;
+      if (hitX && hitY && invulnT <= 0) {
+        items.splice(i, 1);
+        hitPlayer(it.x, trayY - 60, "DRONE HIT!");
+        continue;
+      }
+      if (it.x < -80 || it.x > W + 80 || it.life <= 0) items.splice(i, 1);
+      continue;
+    }
     it.y += it.vy * dt; it.x += it.vx * dt; it.rot += it.vr * dt;
     if (it.x < 30 || it.x > W - 30) it.vx *= -1;
     if (it.y > trayY - 14 && it.y < trayY + 26 && Math.abs(it.x - player.x) < trayHalf && it.vy > 0) {
       const K = KINDS[it.kind];
       if (K.bad) {
-        combo = 0;
-        shake = 0.35;
-        lives--;
-        burst(it.x, trayY, ["#d93a4a", "#8a5a3b", "#555"], 16, true);
-        floater(player.x, trayY - 20, it.kind === "decaf" ? "DECAF?!" : "SPILL!", "#d93a4a");
-        beep(140, 0.25, "sawtooth", 0.1);
-        if (lives <= 0) { endGame(it.kind === "decaf" ? "served decaf…" : "spilled coffee…"); items.splice(i, 1); continue; }
+        items.splice(i, 1);
+        hitPlayer(it.x, trayY, it.kind === "decaf" ? "DECAF?!" : "SPILL!");
+        continue;
       } else {
         combo++;
         comboTimer = 1.4;
-        const mult = 1 + Math.min(4, Math.floor(combo / 4));
+        const mult = (1 + Math.min(4, Math.floor(combo / 4))) * (frenzyT > 0 ? 2 : 1);
         score += K.pts * mult;
         caffeine = Math.min(100, caffeine + K.caf);
-        const cols = it.kind === "coffee" || it.kind === "espresso" ? ["#4a2c1a", "#c96f3b", "#f7c96b"] : ["#f7c96b", "#e8a05a", "#fff"];
-        burst(it.x, trayY, cols, 12, true);
-        floater(it.x, trayY - 18, "+" + K.pts * mult, "#f7c96b");
+        const cols = it.kind === "golden" ? ["#f7c96b", "#ffe9a8", "#fff"] :
+          it.kind === "coffee" || it.kind === "espresso" ? ["#4a2c1a", "#c96f3b", "#f7c96b"] : ["#f7c96b", "#e8a05a", "#fff"];
+        burst(it.x, trayY, cols, it.kind === "golden" ? 26 : 12, true);
+        floater(it.x, trayY - 18, "+" + K.pts * mult, it.kind === "golden" ? "#ffe9a8" : "#f7c96b");
+        if (it.kind === "golden") {
+          frenzyT = 6;
+          floater(player.x, trayY - 46, "FRENZY!", "#ffe9a8");
+          beep(660, 0.15); beep(880, 0.2);
+        }
         beep(520 + Math.min(400, combo * 20), 0.07);
       }
       items.splice(i, 1);
@@ -458,7 +590,6 @@ function update(dt, t) {
   }
   comboTimer -= dt;
   if (comboTimer <= 0) combo = 0;
-  // particles
   for (let i = parts.length - 1; i >= 0; i--) {
     const p = parts[i];
     p.t += dt;
@@ -472,13 +603,24 @@ function update(dt, t) {
   shake = Math.max(0, shake - dt);
 }
 
+function hitPlayer(x, y, msg) {
+  const c = CHARS[sel];
+  combo = 0;
+  shake = 0.35;
+  lives--;
+  invulnT = 1.2;
+  burst(x, y, ["#d93a4a", "#8a5a3b", "#555"], 16, true);
+  floater(player.x, y - 20, msg, "#d93a4a");
+  beep(140, 0.25, "sawtooth", 0.1);
+  if (lives <= 0) endGame("the night shift got the better of " + c.name + "…");
+}
+
 function endGame(reason) {
   state = "over";
   best = Math.max(best, score);
-  beep(300, 0.2, "square", 0.08); beep(200, 0.3, "square", 0.08);
   endReason = reason;
+  beep(300, 0.2, "square", 0.08); beep(200, 0.3, "square", 0.08);
 }
-let endReason = "";
 
 // ---------- render ----------
 let last = performance.now();
@@ -489,17 +631,21 @@ function frame(now) {
   update(dt, t);
   ctx.save();
   if (shake > 0) ctx.translate((Math.random() - 0.5) * shake * 22, (Math.random() - 0.5) * shake * 22);
-  if (state === "menu") drawMenu(t);
-  else {
+  if (state === "select") {
+    drawSelect(t);
+  } else {
     drawBackground(t);
-    // steam over the counter
     for (let i = 0; i < 3; i++) {
       const sx = 200 + i * 280, sy = 500 + Math.sin(t + i) * 6;
       ctx.fillStyle = "rgba(255,255,255,0.05)";
       ctx.beginPath(); ctx.arc(sx, sy - (t * 30 % 60), 10 + (i * 4), 0, Math.PI * 2); ctx.fill();
     }
     items.forEach(it => drawItem(it, t));
-    drawCat(t);
+    drawHuman(player.x, player.y, sel, t, {
+      face: player.face,
+      ghost: invulnT > 0 && dashT <= 0,
+      glow: frenzyT > 0
+    });
     parts.forEach(p => {
       ctx.globalAlpha = 1 - p.t / p.life;
       poly([[p.x - p.s, p.y], [p.x + p.s, p.y], [p.x, p.y - p.s]], p.c);
@@ -512,8 +658,8 @@ function frame(now) {
       ctx.fillText(f.text, f.x, f.y - f.t * 40);
       ctx.globalAlpha = 1;
     });
-    drawHUD();
-    if (state === "over") { drawOver(t); ctx.fillStyle = "rgba(255,180,120,0.25)"; ctx.font = "20px 'Trebuchet MS'"; ctx.textAlign = "center"; ctx.fillText(endReason, W / 2, 420); }
+    drawHUD(t);
+    if (state === "over") drawOver(t);
   }
   ctx.restore();
   requestAnimationFrame(frame);
